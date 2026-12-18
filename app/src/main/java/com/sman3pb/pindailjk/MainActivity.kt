@@ -492,7 +492,7 @@ private fun ProcessedScreen(
                 color = Red, fontFamily = FontFamily.Monospace, fontSize = 10.sp, letterSpacing = 1.5.sp,
             )
             Text(
-                "QR terbaca · ${bitmap.width} × ${bitmap.height} px",
+                "Lembar terdeteksi · ${bitmap.width} × ${bitmap.height} px",
                 color = InkSoft, fontFamily = FontFamily.Monospace, fontSize = 10.sp,
                 modifier = Modifier.padding(top = 5.dp),
             )

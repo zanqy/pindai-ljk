@@ -29,19 +29,28 @@ object LjkSpec {
     const val rowPitch = 9.25f
     val numRows = intArrayOf(15, 15, 5)
 
-    // Bounding box of the actual black QR symbol inside the 20 mm QR widget
-    // on the template PNG (1241 x 1754 px at 150 dpi).
+    // QR v1: 20 mm widget (sheet lama).
     val qrCorners = floatArrayOf(1067f, 87f, 1152f, 87f, 1152f, 172f, 1067f, 172f)
-
-    // Outer box of the 20 mm QR widget (including its quiet zone). ML Kit can
-    // report corners at either the symbol edge or the widget edge depending on
-    // the detector, so the reader scores both mappings against the template.
     val qrWidgetCorners = floatArrayOf(
         178f * PX_PER_MM, 12f * PX_PER_MM,
         198f * PX_PER_MM, 12f * PX_PER_MM,
         198f * PX_PER_MM, 32f * PX_PER_MM,
         178f * PX_PER_MM, 32f * PX_PER_MM,
     )
+
+    // QR v2: widget 30 mm di kanan atas, dibuat lebih besar supaya gampang
+    // terbaca kamera. Angka di bawah adalah bbox simbol hitam dan widget QR
+    // pada asset template 1241 x 1754 px.
+    val qrCornersBig = floatArrayOf(1040f, 72f, 1167f, 72f, 1167f, 199f, 1040f, 199f)
+    val qrWidgetCornersBig = floatArrayOf(
+        1015.75f, 47.24f,
+        1192.91f, 47.24f,
+        1192.91f, 224.41f,
+        1015.75f, 224.41f,
+    )
+
+    val qrBases = listOf(qrCorners, qrWidgetCorners, qrCornersBig, qrWidgetCornersBig)
+    val pageCorners = floatArrayOf(0f, 0f, W.toFloat(), 0f, W.toFloat(), H.toFloat(), 0f, H.toFloat())
 
     fun blockOf(q: Int) = when {
         q <= 15 -> 0
@@ -97,26 +106,31 @@ object LjkReader {
         } finally {
             scanner.close()
         }
-        if (hit == null) {
-            return@withContext ReadOutcome.Error("QR posisi tidak terbaca. Pastikan QR di kanan atas terlihat jelas dan memakai template LJK35-V1.")
+        var best: TransformChoice? = null
+        if (hit != null && hit.points.size >= 4) {
+            val src = FloatArray(8)
+            for (i in 0 until 4) {
+                src[i * 2] = hit.points[i].x.toFloat()
+                src[i * 2 + 1] = hit.points[i].y.toFloat()
+            }
+            best = chooseTransform(source, src, template, LjkSpec.qrBases)
         }
 
-        val points: Array<Point> = hit.points
-        if (points.size < 4) {
-            return@withContext ReadOutcome.Error("Sudut QR tidak lengkap. Potret ulang dengan seluruh lembar terlihat.")
+        // Jalur kedua: deteksi tepi kertas putih. Ini tidak bergantung pada QR
+        // yang kecil, jadi tetap bisa meluruskan lembar walau QR gagal dibaca.
+        val paper = findPaperQuad(source)
+        if (paper != null) {
+            val paperChoice = chooseTransform(source, paper, template, listOf(LjkSpec.pageCorners))
+            if (paperChoice != null && (best == null || paperChoice.score > best.score)) {
+                best = paperChoice
+            }
         }
 
-        val src = FloatArray(8)
-        for (i in 0 until 4) {
-            src[i * 2] = points[i].x.toFloat()
-            src[i * 2 + 1] = points[i].y.toFloat()
-        }
-
-        val bestDest = findBestTransform(source, src, template)
-            ?: return@withContext ReadOutcome.Error("Lembar tidak bisa diluruskan. Coba potret ulang dengan lembar lebih tegak.")
+        val choice = best
+            ?: return@withContext ReadOutcome.Error("Lembar tidak terdeteksi. Pastikan seluruh kertas masuk frame dan QR di kanan atas terlihat jelas.")
 
         val matrix = Matrix()
-        if (!matrix.setPolyToPoly(src, 0, bestDest, 0, 4)) {
+        if (!matrix.setPolyToPoly(choice.src, 0, choice.dest, 0, 4)) {
             return@withContext ReadOutcome.Error("Lembar tidak bisa diluruskan. Coba potret ulang.")
         }
 
@@ -286,20 +300,30 @@ object LjkReader {
         return QrHit(preferred.rawValue ?: "", mapped)
     }
 
-    private fun findBestTransform(source: Bitmap, src: FloatArray, template: Bitmap): FloatArray? {
+    private data class TransformChoice(
+        val src: FloatArray,
+        val dest: FloatArray,
+        val score: Float,
+    )
+
+    private fun chooseTransform(
+        source: Bitmap,
+        src: FloatArray,
+        template: Bitmap,
+        bases: List<FloatArray>,
+    ): TransformChoice? {
         val sw = 310
         val sh = 438
         val tplSmall = Bitmap.createScaledBitmap(template, sw, sh, true)
         val tplGray = gray(tplSmall)
         val sx = sw.toFloat() / LjkSpec.W
         val sy = sh.toFloat() / LjkSpec.H
-        val bases = listOf(LjkSpec.qrCorners, LjkSpec.qrWidgetCorners)
         var bestScore = -Float.MAX_VALUE
         var bestDest: FloatArray? = null
         for (base in bases) {
-            // ML Kit returns corners clockwise from top-left; allow cyclic
+            // Corner points are clockwise from top-left; allow a cyclic
             // rotation for a sheet photographed sideways, but do not allow
-            // mirror/crossed corner orders that can win on tiny QR codes.
+            // mirror/crossed orders that can win on tiny QR codes.
             for (rot in 0..3) {
                 val dstSmall = FloatArray(8)
                 val dstFull = FloatArray(8)
@@ -339,7 +363,112 @@ object LjkReader {
                 }
             }
         }
-        return bestDest
+        val dest = bestDest ?: return null
+        return TransformChoice(src.copyOf(), dest, bestScore)
+    }
+
+    /**
+     * Cari sisi kertas putih terbesar di foto. Kembalikan 4 sudut kertas
+     * (TL, TR, BR, BL) dalam koordinat bitmap asli, atau null kalau kertas
+     * tidak bisa dipisahkan dari latar belakang.
+     */
+    private fun findPaperQuad(source: Bitmap): FloatArray? {
+        val maxSide = 420
+        val down = maxOf(source.width, source.height).toFloat() / maxSide
+        val sw = maxOf(24, (source.width / down).toInt())
+        val sh = maxOf(24, (source.height / down).toInt())
+        val small = Bitmap.createScaledBitmap(source, sw, sh, true)
+        val g = gray(small)
+        val totalPx = sw * sh
+        val hist = IntArray(256)
+        for (v in g) hist[v]++
+        val otsuT = otsu(hist, totalPx)
+        val thresholds = intArrayOf(otsuT, otsuT - 10, otsuT + 10)
+        val seen = BooleanArray(totalPx)
+        val queue = IntArray(totalPx)
+        var bestArea = 0
+        var bestCorners: IntArray? = null
+
+        for (thrRaw in thresholds) {
+            val thr = thrRaw.coerceIn(1, 254)
+            java.util.Arrays.fill(seen, false)
+            for (start in 0 until totalPx) {
+                if (seen[start] || g[start] <= thr) continue
+                var head = 0
+                var tail = 0
+                queue[tail++] = start
+                seen[start] = true
+                var area = 0
+                var minSum = Int.MAX_VALUE
+                var maxSum = Int.MIN_VALUE
+                var minDiff = Int.MAX_VALUE
+                var maxDiff = Int.MIN_VALUE
+                var tl = -1
+                var tr = -1
+                var br = -1
+                var bl = -1
+                while (head < tail) {
+                    val idx = queue[head++]
+                    area++
+                    val x = idx % sw
+                    val y = idx / sw
+                    val sum = x + y
+                    val diff = x - y
+                    if (sum < minSum) { minSum = sum; tl = idx }
+                    if (sum > maxSum) { maxSum = sum; br = idx }
+                    if (diff > maxDiff) { maxDiff = diff; tr = idx }
+                    if (diff < minDiff) { minDiff = diff; bl = idx }
+                    if (x > 0) {
+                        val n = idx - 1
+                        if (!seen[n] && g[n] > thr) { seen[n] = true; queue[tail++] = n }
+                    }
+                    if (x + 1 < sw) {
+                        val n = idx + 1
+                        if (!seen[n] && g[n] > thr) { seen[n] = true; queue[tail++] = n }
+                    }
+                    if (y > 0) {
+                        val n = idx - sw
+                        if (!seen[n] && g[n] > thr) { seen[n] = true; queue[tail++] = n }
+                    }
+                    if (y + 1 < sh) {
+                        val n = idx + sw
+                        if (!seen[n] && g[n] > thr) { seen[n] = true; queue[tail++] = n }
+                    }
+                }
+                if (area <= bestArea || area < totalPx * 0.06) continue
+                if (tl < 0 || tr < 0 || br < 0 || bl < 0) continue
+                val ids = intArrayOf(tl, tr, br, bl)
+                val qx = IntArray(4) { ids[it] % sw }
+                val qy = IntArray(4) { ids[it] / sw }
+                var twice = 0
+                for (i in 0..3) {
+                    val j = (i + 1) % 4
+                    twice += qx[i] * qy[j] - qx[j] * qy[i]
+                }
+                val quadArea = kotlin.math.abs(twice) / 2.0
+                if (quadArea < totalPx * 0.04 || quadArea > totalPx * 0.97) continue
+                var minSide = Int.MAX_VALUE
+                for (i in 0..3) {
+                    val j = (i + 1) % 4
+                    val dx = qx[i] - qx[j]
+                    val dy = qy[i] - qy[j]
+                    minSide = minOf(minSide, dx * dx + dy * dy)
+                }
+                if (minSide < (minOf(sw, sh) * 0.12f) * (minOf(sw, sh) * 0.12f)) continue
+                bestArea = area
+                bestCorners = ids
+            }
+        }
+        val ids = bestCorners ?: return null
+        val fx = source.width.toFloat() / sw
+        val fy = source.height.toFloat() / sh
+        val out = FloatArray(8)
+        for (i in 0..3) {
+            val idx = ids[i]
+            out[i * 2] = (idx % sw) * fx
+            out[i * 2 + 1] = (idx / sw) * fy
+        }
+        return out
     }
 
     private fun gray(bitmap: Bitmap): IntArray {
