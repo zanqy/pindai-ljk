@@ -7,6 +7,7 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Point
 import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.barcode.BarcodeScanner
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
@@ -89,23 +90,19 @@ object LjkReader {
             .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
             .build()
         val scanner = BarcodeScanning.getClient(options)
-        val barcodes = try {
-            Tasks.await(scanner.process(InputImage.fromBitmap(source, 0)))
-        } catch (e: Exception) {
-            scanner.close()
-            return@withContext ReadOutcome.Error("Gagal membaca gambar. Coba potret ulang.")
+        val hit = try {
+            findQr(scanner, source)
+        } catch (_: Exception) {
+            null
         } finally {
             scanner.close()
         }
+        if (hit == null) {
+            return@withContext ReadOutcome.Error("QR posisi tidak terbaca. Pastikan QR di kanan atas terlihat jelas dan memakai template LJK35-V1.")
+        }
 
-        val matching = barcodes.filter { it.rawValue?.startsWith(LjkSpec.TEMPLATE_ID) == true }
-        val qr = matching.firstOrNull {
-            it.rawValue == "LJK35-V1|POS" || it.rawValue?.endsWith("|TR") == true
-        } ?: matching.firstOrNull()
-            ?: return@withContext ReadOutcome.Error("QR posisi tidak terbaca. Pastikan QR di kanan atas terlihat jelas dan memakai template LJK35-V1.")
-
-        val points: Array<Point>? = qr.cornerPoints
-        if (points == null || points.size < 4) {
+        val points: Array<Point> = hit.points
+        if (points.size < 4) {
             return@withContext ReadOutcome.Error("Sudut QR tidak lengkap. Potret ulang dengan seluruh lembar terlihat.")
         }
 
@@ -243,6 +240,52 @@ object LjkReader {
         ReadOutcome.Ok(answers, pending, crops, canonical)
     }
 
+    private data class QrHit(val value: String, val points: Array<Point>)
+
+    private suspend fun findQr(scanner: BarcodeScanner, source: Bitmap): QrHit? {
+        scanMatching(scanner, source, 0f, 0f, 1f)?.let { return it }
+        val w = source.width
+        val h = source.height
+        // QR ada di kanan atas lembar. Crop area itu lalu perbesar supaya QR kecil
+        // masih punya cukup piksel untuk ML Kit.
+        val x0 = (w * 0.42f).toInt().coerceIn(0, w - 1)
+        val y0 = 0
+        val cw = (w - x0).coerceAtLeast(1)
+        val ch = (h * 0.68f).toInt().coerceAtLeast(1)
+        val crop = Bitmap.createBitmap(source, x0, y0, cw, ch)
+        val scale = if (maxOf(cw, ch) < 1300) 2 else 1
+        val scanBitmap = if (scale > 1) Bitmap.createScaledBitmap(crop, cw * scale, ch * scale, true) else crop
+        scanMatching(scanner, scanBitmap, x0.toFloat(), y0.toFloat(), scale.toFloat())?.let { return it }
+        return null
+    }
+
+    private suspend fun scanMatching(
+        scanner: BarcodeScanner,
+        bitmap: Bitmap,
+        ox: Float,
+        oy: Float,
+        scale: Float,
+    ): QrHit? {
+        val barcodes = try {
+            Tasks.await(scanner.process(InputImage.fromBitmap(bitmap, 0)))
+        } catch (_: Exception) {
+            return null
+        }
+        val matching = barcodes.filter { it.rawValue?.startsWith(LjkSpec.TEMPLATE_ID) == true }
+        val preferred = matching.firstOrNull {
+            it.rawValue == "LJK35-V1|POS" || it.rawValue?.endsWith("|TR") == true
+        } ?: matching.firstOrNull() ?: return null
+        val pts = preferred.cornerPoints ?: return null
+        if (pts.size < 4) return null
+        val mapped = Array(4) { i ->
+            Point(
+                (pts[i].x.toFloat() / scale + ox).toInt(),
+                (pts[i].y.toFloat() / scale + oy).toInt(),
+            )
+        }
+        return QrHit(preferred.rawValue ?: "", mapped)
+    }
+
     private fun findBestTransform(source: Bitmap, src: FloatArray, template: Bitmap): FloatArray? {
         val sw = 310
         val sh = 438
@@ -251,27 +294,17 @@ object LjkReader {
         val sx = sw.toFloat() / LjkSpec.W
         val sy = sh.toFloat() / LjkSpec.H
         val bases = listOf(LjkSpec.qrCorners, LjkSpec.qrWidgetCorners)
-        val perms = ArrayList<IntArray>()
-        fun permute(a: IntArray, l: Int) {
-            if (l == 4) {
-                perms.add(a.copyOf())
-                return
-            }
-            for (i in l until 4) {
-                val t = a[l]; a[l] = a[i]; a[i] = t
-                permute(a, l + 1)
-                val u = a[l]; a[l] = a[i]; a[i] = u
-            }
-        }
-        permute(intArrayOf(0, 1, 2, 3), 0)
         var bestScore = -Float.MAX_VALUE
         var bestDest: FloatArray? = null
         for (base in bases) {
-            for (perm in perms) {
+            // ML Kit returns corners clockwise from top-left; allow cyclic
+            // rotation for a sheet photographed sideways, but do not allow
+            // mirror/crossed corner orders that can win on tiny QR codes.
+            for (rot in 0..3) {
                 val dstSmall = FloatArray(8)
                 val dstFull = FloatArray(8)
                 for (i in 0..3) {
-                    val j = perm[i]
+                    val j = (i + rot) % 4
                     dstFull[i * 2] = base[j * 2]
                     dstFull[i * 2 + 1] = base[j * 2 + 1]
                     dstSmall[i * 2] = base[j * 2] * sx

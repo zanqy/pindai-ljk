@@ -4,7 +4,7 @@ Aplikasi Android offline untuk memindai LJK sekolah 35 soal pilihan ganda, melur
 
 ## Status
 
-Versi awal 0.3 (debug). APK tersedia di halaman Releases.
+Versi 0.4 (debug). APK tersedia di halaman Releases.
 
 ## Alur
 

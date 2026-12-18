@@ -8,6 +8,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.os.Bundle
+import android.util.Size
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -832,7 +833,10 @@ private fun CameraScreen(
         PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
     }
     val imageCapture = remember {
-        ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build()
+        ImageCapture.Builder()
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .setTargetResolution(Size(1920, 1440))
+            .build()
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -915,7 +919,7 @@ private fun CameraScreen(
                                         override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                                             scope.launch {
                                                 val outcome = withContext(Dispatchers.IO) {
-                                                    val bitmap = decodeRotated(file, 2)
+                                                    val bitmap = decodeRotated(file)
                                                     file.delete()
                                                     if (bitmap == null) ReadOutcome.Error("Foto gagal dibaca. Coba potret ulang.")
                                                     else LjkReader.read(bitmap, template)
@@ -954,7 +958,12 @@ private fun CameraScreen(
     }
 }
 
-private fun decodeRotated(file: File, sample: Int): Bitmap? {
+private fun decodeRotated(file: File): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    var sample = 1
+    val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+    while (maxDim / sample > 2600) sample *= 2
     val opts = BitmapFactory.Options().apply { inSampleSize = sample }
     val bmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
     val orientation = try {
