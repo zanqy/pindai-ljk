@@ -4,13 +4,13 @@ Aplikasi Android offline untuk memindai LJK sekolah 35 soal pilihan ganda, melur
 
 ## Status
 
-Versi awal 0.2 (debug). APK tersedia di halaman Releases.
+Versi awal 0.3 (debug). APK tersedia di halaman Releases.
 
 ## Alur
 
 1. Atur ujian dan kunci jawaban 35 nomor.
 2. Pindai lembar: potret LJK yang sudah memakai QR `LJK35-V1|POS` di kanan atas.
-3. App mendeteksi QR, meluruskan lembar, membaca 35 x 5 sel.
+3. App mendeteksi QR, meluruskan lembar, lalu menampilkan halaman "Hasil proses" berisi foto lembar setelah diluruskan.
 4. Periksa jawaban yang ditandai ragu.
 5. Lihat hasil dan ekspor CSV.
 

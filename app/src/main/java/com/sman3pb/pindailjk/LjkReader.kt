@@ -68,6 +68,7 @@ sealed class ReadOutcome {
         val answers: List<Int?>,
         val pending: List<Int>,
         val crops: Map<Int, Bitmap>,
+        val canonical: Bitmap,
     ) : ReadOutcome()
 
     data class Error(val message: String) : ReadOutcome()
@@ -239,7 +240,7 @@ object LjkReader {
             }
         }
 
-        ReadOutcome.Ok(answers, pending, crops)
+        ReadOutcome.Ok(answers, pending, crops, canonical)
     }
 
     private fun findBestTransform(source: Bitmap, src: FloatArray, template: Bitmap): FloatArray? {
@@ -250,14 +251,27 @@ object LjkReader {
         val sx = sw.toFloat() / LjkSpec.W
         val sy = sh.toFloat() / LjkSpec.H
         val bases = listOf(LjkSpec.qrCorners, LjkSpec.qrWidgetCorners)
+        val perms = ArrayList<IntArray>()
+        fun permute(a: IntArray, l: Int) {
+            if (l == 4) {
+                perms.add(a.copyOf())
+                return
+            }
+            for (i in l until 4) {
+                val t = a[l]; a[l] = a[i]; a[i] = t
+                permute(a, l + 1)
+                val u = a[l]; a[l] = a[i]; a[i] = u
+            }
+        }
+        permute(intArrayOf(0, 1, 2, 3), 0)
         var bestScore = -Float.MAX_VALUE
         var bestDest: FloatArray? = null
         for (base in bases) {
-            for (rot in 0..3) {
+            for (perm in perms) {
                 val dstSmall = FloatArray(8)
                 val dstFull = FloatArray(8)
                 for (i in 0..3) {
-                    val j = (i + rot) % 4
+                    val j = perm[i]
                     dstFull[i * 2] = base[j * 2]
                     dstFull[i * 2 + 1] = base[j * 2 + 1]
                     dstSmall[i * 2] = base[j * 2] * sx

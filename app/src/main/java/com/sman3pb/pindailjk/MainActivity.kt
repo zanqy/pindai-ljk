@@ -110,7 +110,7 @@ private val PindaiColors = lightColorScheme(
     error = RedDark,
 )
 
-enum class Screen { Home, Key, Camera, Result, Review }
+enum class Screen { Home, Key, Camera, Processed, Result, Review }
 
 data class SheetResult(
     val id: Long = System.currentTimeMillis(),
@@ -157,6 +157,7 @@ private fun PindaiApp() {
     var key by remember { mutableStateOf(loadKey(context)) }
     var results by remember { mutableStateOf(listOf<SheetResult>()) }
     var current by remember { mutableStateOf<SheetResult?>(null) }
+    var processedOutcome by remember { mutableStateOf<ReadOutcome.Ok?>(null) }
     var reviewIndex by remember { mutableStateOf(0) }
     var exportCsv by remember { mutableStateOf("") }
 
@@ -202,16 +203,33 @@ private fun PindaiApp() {
                 template = template,
                 onBack = { screen = Screen.Home },
                 onSuccess = { outcome ->
-                    val sheet = SheetResult(
-                        answers = outcome.answers,
-                        pending = outcome.pending,
-                        crops = outcome.crops,
-                    )
-                    current = sheet
-                    results = results + sheet
-                    screen = Screen.Result
+                    processedOutcome = outcome
+                    screen = Screen.Processed
                 },
             )
+
+            Screen.Processed -> {
+                val outcome = processedOutcome
+                if (outcome == null) {
+                    screen = Screen.Camera
+                } else {
+                    ProcessedScreen(
+                        bitmap = outcome.canonical,
+                        onBack = { screen = Screen.Camera },
+                        onRetry = { screen = Screen.Camera },
+                        onContinue = {
+                            val sheet = SheetResult(
+                                answers = outcome.answers,
+                                pending = outcome.pending,
+                                crops = outcome.crops,
+                            )
+                            current = sheet
+                            results = results + sheet
+                            screen = Screen.Result
+                        },
+                    )
+                }
+            }
 
             Screen.Result -> {
                 val sheet = current
@@ -454,6 +472,65 @@ private fun SimpleHeader(title: String, onBack: () -> Unit, trailing: String? = 
             Text(trailing, color = InkSoft, fontFamily = FontFamily.Monospace, fontSize = 10.sp, modifier = Modifier.width(44.dp), textAlign = TextAlign.End)
         } else {
             Spacer(Modifier.width(40.dp))
+        }
+    }
+}
+
+@Composable
+private fun ProcessedScreen(
+    bitmap: Bitmap,
+    onBack: () -> Unit,
+    onRetry: () -> Unit,
+    onContinue: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize().background(Paper)) {
+        SimpleHeader(title = "Hasil proses", onBack = onBack)
+        Column(modifier = Modifier.weight(1f).padding(horizontal = 20.dp, vertical = 6.dp)) {
+            Text(
+                "LEMBAR SETELAH DILURUSKAN",
+                color = Red, fontFamily = FontFamily.Monospace, fontSize = 10.sp, letterSpacing = 1.5.sp,
+            )
+            Text(
+                "QR terbaca · ${bitmap.width} × ${bitmap.height} px",
+                color = InkSoft, fontFamily = FontFamily.Monospace, fontSize = 10.sp,
+                modifier = Modifier.padding(top = 5.dp),
+            )
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Paper2)
+                    .border(1.dp, Line, RoundedCornerShape(14.dp))
+                    .padding(8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = "Hasil pelurusan lembar",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit,
+                )
+            }
+            Text(
+                "Kalau gambar belum lurus atau terpotong, tekan Potret ulang.",
+                color = InkSoft, fontSize = 12.sp, lineHeight = 18.sp,
+                modifier = Modifier.padding(top = 10.dp),
+            )
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = onContinue,
+                modifier = Modifier.fillMaxWidth().height(50.dp),
+                shape = RoundedCornerShape(13.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Red, contentColor = Paper2),
+            ) { Text("Lanjut baca  →", fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+            OutlinedButton(
+                onClick = onRetry,
+                modifier = Modifier.fillMaxWidth().height(46.dp).padding(top = 6.dp),
+                shape = RoundedCornerShape(13.dp),
+            ) { Text("Potret ulang", color = Ink, fontSize = 13.sp) }
+            Spacer(Modifier.height(18.dp))
         }
     }
 }

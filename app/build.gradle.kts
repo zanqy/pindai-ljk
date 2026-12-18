@@ -12,8 +12,8 @@ android {
         applicationId = "com.sman3pb.pindailjk"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2"
+        versionCode = 3
+        versionName = "0.3"
     }
 
     buildFeatures {
